@@ -150,13 +150,13 @@ func run(ctx context.Context, client *yunque.Client, cmd string, args []string) 
 		if len(args) != 1 {
 			return errors.New("usage: verify-idtoken <id-token>")
 		}
-		claims, err := client.IDTokenVerifier().Verify(ctx, args[0])
+		claims, err := client.IDTokenVerifier().Verify(args[0])
 		if err != nil {
 			return err
 		}
-		fmt.Printf("account:   %s (%s)\n", claims.OnlineID, claims.AccountID)
+		fmt.Printf("account:   %s (%s)\n", claims.OnlineID, claims.AccountIDStr)
 		fmt.Printf("country:   %s\n", claims.CountryCode)
-		fmt.Printf("subacct:   %v\n", claims.IsSubAccount)
+		fmt.Printf("language:  %s\n", claims.Language)
 		fmt.Printf("expires:   %s\n", time.Unix(claims.Expiry, 0).UTC())
 		return nil
 

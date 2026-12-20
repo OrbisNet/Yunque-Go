@@ -113,24 +113,59 @@ fmt.Println(info.ClientID, info.Scopes, info.Expiration)
 
 ## Verifying an ID token (offline)
 
-Use an ID token when your server only needs to know *who* the user is no call
-back to Yunque per request. The verifier fetches the signing keys once, caches
-them, and refetches if a token presents an unknown key ID. It is safe for
-concurrent use, so build it once and reuse it.
+An ID token works like PSN's: the console gets it with `sceNpAuthGetIdTokenA`,
+your server checks the RS256 signature against a fixed public key, then checks
+that `aud` is your Client ID and that `exp` has not passed. Nothing is fetched
+from Yunque. The production key ships as `yunque.IDTokenPublicKey`; a client
+built `WithBaseURL(yunque.DevBaseURL)` uses `yunque.DevIDTokenPublicKey`.
 
 ```go
-v := c.IDTokenVerifier() // audience = your Client ID
+v := c.IDTokenVerifier()
 
-claims, err := v.Verify(ctx, idTokenFromConsole)
-if errors.Is(err, yunque.ErrInvalidIDToken) {
+claims, err := v.Verify(idTokenFromConsole)
+if err != nil {
     http.Error(w, "bad token", http.StatusUnauthorized)
     return
 }
-if err != nil {
-    log.Fatal(err) // network error fetching keys
-}
 
-fmt.Println(claims.AccountID, claims.OnlineID, claims.CountryCode)
+fmt.Println(claims.AccountIDStr, claims.OnlineID, claims.CountryCode)
+```
+
+The payload holds only the claims the title asked for in its scope string, for
+example `openid:iss,openid:aud,openid:iat,openid:exp,openid:acct_id_str,openid:online_id`.
+Each scope must also be granted to the Client ID in the developer panel.
+Always request `openid:aud` and `openid:exp`: the verifier rejects a token
+without them.
+
+| Claim | Scope | Type |
+|-------|-------|------|
+| `acct_id` | `openid:acct_id` | number (use `acct_id_str`) |
+| `acct_id_str` | `openid:acct_id_str` | string |
+| `age` | `openid:age` | number |
+| `aud` | `openid:aud` | string, your Client ID |
+| `comm_domain` | `openid:comm_domain` | string |
+| `ctry_code` | `openid:ctry_code` | string, upper case |
+| `dob` | `openid:dob` | string, `YYYY-MM-DD` |
+| `env_iss_id` | `openid:env_iss_id` | string, `"256"` |
+| `exp` | `openid:exp` | epoch seconds |
+| `iat` | `openid:iat` | epoch seconds |
+| `iss` | `openid:iss` | `https://yunque.orbisnet.app/external/2.0/oauth/token` |
+| `lang` | `openid:lang` | string |
+| `online_id` | `openid:online_id` | string |
+
+As on PSN, the signature segment is standard base64, not base64url. Generic JWT
+libraries reject that; `Verify` accepts both.
+
+```
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9GsXtNv5415BHJ0dvLLb
+9HEn1Y8Iyo68GObf6Qmsmo4hfGf5qUh2MCUpOq+BkHBhjSu4eo90VWEtHinJPMVY
+Hd8TimNgOaL2CgvkOKNxq7jNN8YLULw9LoSlKgqvb2fe6JM6S1a3ZWSU2iRkcd1T
+BRV5iiZ691yDPdY/u/dEVJooGIsiqHG4WTcwWuz1xeHHkiALEgM4PZjijgnSkO4X
+B/A0hD0OtKS8fFAh1uCEBLEYPMvJI1FEUeiir/nEgqwte67H8YFS63zgpM0X6OFw
+h5k2hQQQqn8Xy03YzI5pXFAo2LEmt/v2A5pgZebXgOgnqAhaVeyKV9eGAOaUoRf9
+wQIDAQAB
+-----END PUBLIC KEY-----
 ```
 
 `Verify` checks `alg=RS256`, the signature, `iss=orbisnet`, that `aud` contains
@@ -178,7 +213,6 @@ Codes: `invalid_client`, `invalid_token`, `invalid_grant`, `invalid_request`,
 | `ClientCredentialsToken` | `POST /external/2.0/oauth/token` | Basic |
 | `ExchangeAuthorizationCode` | `POST /external/2.0/oauth/token` | Basic |
 | `IntrospectToken` | `GET /external/2.0/oauth/token/{token}` | Basic |
-| `JWKS` / `IDTokenVerifier` | `GET /external/2.0/oauth/jwks` | none |
 | `TitleConfig` | `GET /external/{cusa}/config` | none |
 | `S2S.ClientInfo` | `GET /vl/api/v1/s2s/clients/me` | Bearer |
 | `S2S.UserInfo` | `GET /vl/api/v1/s2s/users/me/info` | Bearer (user) |

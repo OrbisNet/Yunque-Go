@@ -10,7 +10,6 @@ import (
 
 const (
 	pathToken  = "/external/2.0/oauth/token"
-	pathJWKS   = "/external/2.0/oauth/jwks"
 	grantCC    = "client_credentials"
 	grantAuthC = "authorization_code"
 )
@@ -55,16 +54,6 @@ func (c *Client) IntrospectToken(ctx context.Context, token string) (*TokenIntro
 	var out TokenIntrospection
 	path := pathToken + "/" + url.PathEscape(token)
 	if err := c.do(ctx, http.MethodGet, path, c.basicHeader(), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// JWKS returns the public keys that sign ID tokens. No authentication is
-// needed. To verify ID tokens, prefer IDTokenVerifier, which caches the keys.
-func (c *Client) JWKS(ctx context.Context) (*JWKS, error) {
-	var out JWKS
-	if err := c.do(ctx, http.MethodGet, pathJWKS, nil, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

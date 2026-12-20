@@ -1,80 +1,105 @@
 package yunque
 
 import (
-	"context"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
-	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
-// ErrInvalidIDToken is returned when an ID token fails any verification check.
 var ErrInvalidIDToken = errors.New("yunque: invalid id token")
 
-// IDTokenClaims is the payload of a verified ID token.
+const IDTokenPublicKey = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA9GsXtNv5415BHJ0dvLLb
+9HEn1Y8Iyo68GObf6Qmsmo4hfGf5qUh2MCUpOq+BkHBhjSu4eo90VWEtHinJPMVY
+Hd8TimNgOaL2CgvkOKNxq7jNN8YLULw9LoSlKgqvb2fe6JM6S1a3ZWSU2iRkcd1T
+BRV5iiZ691yDPdY/u/dEVJooGIsiqHG4WTcwWuz1xeHHkiALEgM4PZjijgnSkO4X
+B/A0hD0OtKS8fFAh1uCEBLEYPMvJI1FEUeiir/nEgqwte67H8YFS63zgpM0X6OFw
+h5k2hQQQqn8Xy03YzI5pXFAo2LEmt/v2A5pgZebXgOgnqAhaVeyKV9eGAOaUoRf9
+wQIDAQAB
+-----END PUBLIC KEY-----`
+
+const DevIDTokenPublicKey = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA5eY1Z+3/d406euRkGAh3
+jsRhGHlHnd6T9G8ijhIGYC2Yp9RMmVGrMo9Z2JZbCJYwJJyeNMx7GgRbfauA6ISt
+4sSU1ptbz84brbXj88C8apF+pP3q11c+oIY3uPsXBQofTV1oZ1eDgay3zEkt7oQM
+wYr3C8ypA9i1+nTw1mU3tVSgIaVOCNUr8zpCSW4f2MDwAlriS1wjCvYUTT5T91iU
+ZO5i2L34zjVCVvF7OKeD7jbAGLB20q4Y3IrtxdIK+FaDXXxG0DYazuoS8zkKDYPH
+NKySn8R5wgq7FVdC8lEbSPf6Orf0Z8Kp81rdUChgUB+cPhvz25Ojo3BPso0IClfa
+VQIDAQAB
+-----END PUBLIC KEY-----`
+
 type IDTokenClaims struct {
-	Issuer          string   `json:"iss"`
-	Audience        audience `json:"aud"`
-	Subject         string   `json:"sub"`
-	AccountID       string   `json:"account_id"`
-	OnlineID        string   `json:"online_id"`
-	CountryCode     string   `json:"country_code"`
-	LanguageCode    string   `json:"language_code"`
-	Age             int      `json:"age"`
-	IsSubAccount    bool     `json:"is_sub_account"`
-	CommunityDomain string   `json:"community_domain,omitempty"`
-	IssuedAt        int64    `json:"iat"`
-	NotBefore       int64    `json:"nbf"`
-	Expiry          int64    `json:"exp"`
+	AccountID       int64  `json:"acct_id"`
+	AccountIDStr    string `json:"acct_id_str"`
+	Age             int    `json:"age"`
+	Audience        string `json:"aud"`
+	CommunityDomain string `json:"comm_domain"`
+	CountryCode     string `json:"ctry_code"`
+	DateOfBirth     string `json:"dob"`
+	EnvIssuerID     string `json:"env_iss_id"`
+	Expiry          int64  `json:"exp"`
+	IssuedAt        int64  `json:"iat"`
+	Issuer          string `json:"iss"`
+	Language        string `json:"lang"`
+	OnlineID        string `json:"online_id"`
 }
 
-// IDTokenVerifier verifies ID tokens offline against OrbisNet's public keys. It
-// fetches the key set lazily, caches it, and refetches when a token presents an
-// unknown key ID. It is safe for concurrent use.
 type IDTokenVerifier struct {
-	client   *Client
 	audience string
+	key      *rsa.PublicKey
 	leeway   time.Duration
-
-	mu   sync.RWMutex
-	keys map[string]*rsa.PublicKey
 }
 
-// IDTokenVerifier returns a verifier that checks tokens were issued for this
-// client (aud contains the Client ID) using keys from this client's base URL. A
-// one-minute clock-skew leeway is applied to exp and nbf.
 func (c *Client) IDTokenVerifier() *IDTokenVerifier {
-	return &IDTokenVerifier{client: c, audience: c.clientID, leeway: time.Minute}
+	publicKey := IDTokenPublicKey
+	if strings.TrimRight(c.baseURL, "/") == DevBaseURL {
+		publicKey = DevIDTokenPublicKey
+	}
+	v, err := NewIDTokenVerifier(c.clientID, publicKey)
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
-// SetLeeway sets the clock-skew leeway applied to the exp and nbf checks.
+func NewIDTokenVerifier(audience, publicKeyPEM string) (*IDTokenVerifier, error) {
+	block, _ := pem.Decode([]byte(publicKeyPEM))
+	if block == nil {
+		return nil, errors.New("yunque: id token public key is not PEM")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("yunque: id token public key: %w", err)
+	}
+	key, ok := parsed.(*rsa.PublicKey)
+	if !ok {
+		return nil, errors.New("yunque: id token public key is not RSA")
+	}
+	return &IDTokenVerifier{audience: audience, key: key, leeway: time.Minute}, nil
+}
+
 func (v *IDTokenVerifier) SetLeeway(d time.Duration) { v.leeway = d }
 
-// Verify checks an ID token and returns its claims. It validates the RS256
-// signature, that iss is "orbisnet", that aud contains the client's ID, and
-// that the token is within its nbf/exp window. It returns an error wrapping
-// ErrInvalidIDToken if any check fails.
-func (v *IDTokenVerifier) Verify(ctx context.Context, idToken string) (*IDTokenClaims, error) {
+func (v *IDTokenVerifier) Verify(idToken string) (*IDTokenClaims, error) {
 	parts := strings.Split(idToken, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("%w: expected 3 segments", ErrInvalidIDToken)
 	}
 
-	headerJSON, err := b64Decode(parts[0])
+	headerJSON, err := decodeSegment(parts[0])
 	if err != nil {
 		return nil, fmt.Errorf("%w: header: %v", ErrInvalidIDToken, err)
 	}
 	var header struct {
 		Alg string `json:"alg"`
-		Kid string `json:"kid"`
 	}
 	if err := json.Unmarshal(headerJSON, &header); err != nil {
 		return nil, fmt.Errorf("%w: header: %v", ErrInvalidIDToken, err)
@@ -83,22 +108,16 @@ func (v *IDTokenVerifier) Verify(ctx context.Context, idToken string) (*IDTokenC
 		return nil, fmt.Errorf("%w: unexpected alg %q", ErrInvalidIDToken, header.Alg)
 	}
 
-	key, err := v.key(ctx, header.Kid)
-	if err != nil {
-		return nil, err
-	}
-
-	signed := []byte(parts[0] + "." + parts[1])
-	sig, err := b64Decode(parts[2])
+	sig, err := decodeSegment(parts[2])
 	if err != nil {
 		return nil, fmt.Errorf("%w: signature: %v", ErrInvalidIDToken, err)
 	}
-	sum := sha256.Sum256(signed)
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], sig); err != nil {
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(v.key, crypto.SHA256, sum[:], sig); err != nil {
 		return nil, fmt.Errorf("%w: bad signature", ErrInvalidIDToken)
 	}
 
-	payloadJSON, err := b64Decode(parts[1])
+	payloadJSON, err := decodeSegment(parts[1])
 	if err != nil {
 		return nil, fmt.Errorf("%w: payload: %v", ErrInvalidIDToken, err)
 	}
@@ -107,103 +126,20 @@ func (v *IDTokenVerifier) Verify(ctx context.Context, idToken string) (*IDTokenC
 		return nil, fmt.Errorf("%w: payload: %v", ErrInvalidIDToken, err)
 	}
 
-	if claims.Issuer != "orbisnet" {
-		return nil, fmt.Errorf("%w: unexpected issuer %q", ErrInvalidIDToken, claims.Issuer)
+	if claims.Audience != v.audience {
+		return nil, fmt.Errorf("%w: aud is %q, not %q", ErrInvalidIDToken, claims.Audience, v.audience)
 	}
-	if !slices.Contains(claims.Audience, v.audience) {
-		return nil, fmt.Errorf("%w: audience does not contain %q", ErrInvalidIDToken, v.audience)
+	if claims.Expiry == 0 {
+		return nil, fmt.Errorf("%w: no exp (request the openid:exp scope)", ErrInvalidIDToken)
 	}
-	now := time.Now()
-	if claims.Expiry != 0 && !now.Before(time.Unix(claims.Expiry, 0).Add(v.leeway)) {
+	if !time.Now().Before(time.Unix(claims.Expiry, 0).Add(v.leeway)) {
 		return nil, fmt.Errorf("%w: expired", ErrInvalidIDToken)
-	}
-	if claims.NotBefore != 0 && now.Before(time.Unix(claims.NotBefore, 0).Add(-v.leeway)) {
-		return nil, fmt.Errorf("%w: not yet valid", ErrInvalidIDToken)
 	}
 
 	return &claims, nil
 }
 
-func (v *IDTokenVerifier) key(ctx context.Context, kid string) (*rsa.PublicKey, error) {
-	v.mu.RLock()
-	key := v.keys[kid]
-	v.mu.RUnlock()
-	if key != nil {
-		return key, nil
-	}
-
-	if err := v.refresh(ctx); err != nil {
-		return nil, err
-	}
-
-	v.mu.RLock()
-	key = v.keys[kid]
-	v.mu.RUnlock()
-	if key == nil {
-		return nil, fmt.Errorf("%w: unknown key id %q", ErrInvalidIDToken, kid)
-	}
-	return key, nil
-}
-
-func (v *IDTokenVerifier) refresh(ctx context.Context) error {
-	jwks, err := v.client.JWKS(ctx)
-	if err != nil {
-		return err
-	}
-	keys := make(map[string]*rsa.PublicKey, len(jwks.Keys))
-	for _, k := range jwks.Keys {
-		if k.Kty != "RSA" {
-			continue
-		}
-		pub, err := k.publicKey()
-		if err != nil {
-			continue
-		}
-		keys[k.Kid] = pub
-	}
-	v.mu.Lock()
-	v.keys = keys
-	v.mu.Unlock()
-	return nil
-}
-
-func (k JWK) publicKey() (*rsa.PublicKey, error) {
-	nBytes, err := b64Decode(k.N)
-	if err != nil {
-		return nil, err
-	}
-	eBytes, err := b64Decode(k.E)
-	if err != nil {
-		return nil, err
-	}
-	e := new(big.Int).SetBytes(eBytes)
-	if !e.IsInt64() || e.Int64() <= 0 {
-		return nil, errors.New("invalid exponent")
-	}
-	return &rsa.PublicKey{
-		N: new(big.Int).SetBytes(nBytes),
-		E: int(e.Int64()),
-	}, nil
-}
-
-func b64Decode(s string) ([]byte, error) {
-	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
-}
-
-// audience decodes a JWT "aud" claim, which may be a single string or an array
-// of strings.
-type audience []string
-
-func (a *audience) UnmarshalJSON(data []byte) error {
-	var single string
-	if err := json.Unmarshal(data, &single); err == nil {
-		*a = audience{single}
-		return nil
-	}
-	var many []string
-	if err := json.Unmarshal(data, &many); err != nil {
-		return err
-	}
-	*a = many
-	return nil
+func decodeSegment(s string) ([]byte, error) {
+	s = strings.NewReplacer("-", "+", "_", "/").Replace(strings.TrimRight(s, "="))
+	return base64.RawStdEncoding.DecodeString(s)
 }

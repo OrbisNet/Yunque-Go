@@ -144,18 +144,3 @@ func (p *UserProfile) Linked(provider string) *LinkedAccount {
 	}
 	return nil
 }
-
-// JWK is a single public key in a JWKS.
-type JWK struct {
-	Kty string `json:"kty"`
-	Use string `json:"use"`
-	Alg string `json:"alg"`
-	Kid string `json:"kid"`
-	N   string `json:"n"`
-	E   string `json:"e"`
-}
-
-// JWKS is the set of public keys that sign ID tokens.
-type JWKS struct {
-	Keys []JWK `json:"keys"`
-}
